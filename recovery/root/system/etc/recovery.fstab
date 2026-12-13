@@ -1,0 +1,40 @@
+# Symphony Helio 30 HW1 V9 (MT6771 / k71v1_64_bsp)
+# Derived from the stock first_stage_ramdisk/fstab.mt6771 and recovery.fstab.
+# Logical partitions live in super; slotselect follows the active A/B slot.
+system /system ext4 ro wait,logical,slotselect,flags=display="System";backup=1
+vendor /vendor ext4 ro wait,logical,slotselect,flags=display="Vendor";backup=1
+product /product ext4 ro wait,logical,slotselect,flags=display="Product";backup=1
+
+# Stock fstab maps /metadata to md_udc (not the separate scatter partition named metadata).
+/dev/block/platform/bootdevice/by-name/md_udc /metadata ext4 rw,noatime,nosuid,nodev,discard wait,check,formattable,flags=display="Metadata";backup=1
+
+# Stock userdata is F2FS with FBE v2 and a metadata-encryption key directory.
+/dev/block/platform/bootdevice/by-name/userdata /data f2fs rw,noatime,nosuid,nodev,discard,noflush_merge,reserve_root=134217,resgid=1065,inlinecrypt wait,check,formattable,quota,latemount,resize,reservedsize=128m,checkpoint=fs,fileencryption=aes-256-xts:aes-256-cts:v2,keydirectory=/metadata/vold/metadata_encryption,flags=display="Data";storage;wipeingui;backup=1;userdataencryptbackup=1
+
+# Boot-chain partitions. These are A/B where shown by the stock scatter.
+/dev/block/platform/bootdevice/by-name/boot /boot emmc defaults wait,slotselect,flags=display="Boot";backup=1;flashimg=1
+/dev/block/platform/bootdevice/by-name/dtbo /dtbo emmc defaults wait,slotselect,flags=display="DTBO";backup=1;flashimg=1
+/dev/block/platform/bootdevice/by-name/vbmeta /vbmeta emmc defaults wait,slotselect,flags=display="VBMeta";backup=1;flashimg=1
+/dev/block/platform/bootdevice/by-name/vbmeta_system /vbmeta_system emmc defaults wait,slotselect,flags=display="VBMeta System";backup=1;flashimg=1
+/dev/block/platform/bootdevice/by-name/vbmeta_vendor /vbmeta_vendor emmc defaults wait,slotselect,flags=display="VBMeta Vendor";backup=1;flashimg=1
+
+# Filesystem partitions retained in the stock recovery fstab.
+/dev/block/platform/bootdevice/by-name/protect1 /mnt/vendor/protect_f ext4 rw,noatime,nosuid,nodev,noauto_da_alloc,commit=1,nodelalloc wait,check,formattable,flags=display="Protect F";backup=1
+/dev/block/platform/bootdevice/by-name/protect2 /mnt/vendor/protect_s ext4 rw,noatime,nosuid,nodev,noauto_da_alloc,commit=1,nodelalloc wait,check,formattable,flags=display="Protect S";backup=1
+/dev/block/platform/bootdevice/by-name/nvdata /mnt/vendor/nvdata ext4 rw,noatime,nosuid,nodev,noauto_da_alloc,commit=1,nodelalloc wait,check,formattable,flags=display="NVData";backup=1
+/dev/block/platform/bootdevice/by-name/nvcfg /mnt/vendor/nvcfg ext4 rw,noatime,nosuid,nodev,noauto_da_alloc,commit=1,nodelalloc wait,check,formattable,flags=display="NVCFG";backup=1
+/dev/block/platform/bootdevice/by-name/persist /mnt/vendor/persist ext4 rw,noatime,nosuid,nodev,noauto_da_alloc,commit=1,nodelalloc wait,check,formattable,flags=display="Persist";backup=1
+
+# Raw eMMC partitions from the stock scatter / recovery fstab.
+/dev/block/platform/bootdevice/by-name/frp /persistent emmc defaults flags=display="FRP";backup=1
+/dev/block/platform/bootdevice/by-name/nvram /nvram emmc defaults flags=display="NVRAM";backup=1
+/dev/block/platform/bootdevice/by-name/proinfo /proinfo emmc defaults flags=display="Proinfo";backup=1
+/dev/block/platform/bootdevice/by-name/para /misc emmc defaults flags=display="Misc";backup=1
+/dev/block/platform/bootdevice/by-name/logo /logo emmc defaults flags=display="Logo";backup=1
+/dev/block/platform/bootdevice/by-name/expdb /expdb emmc defaults flags=display="EXPDB";backup=1
+/dev/block/platform/bootdevice/by-name/seccfg /seccfg emmc defaults flags=display="Secure Config";backup=1
+/dev/block/platform/bootdevice/by-name/otp /otp emmc defaults flags=display="OTP";backup=1
+
+# External SD/USB storage declarations from the stock fstab.
+/devices/platform/externdevice* auto auto defaults voldmanaged=sdcard1:auto
+/devices/platform/usb3_xhci* auto vfat defaults voldmanaged=usbotg:auto

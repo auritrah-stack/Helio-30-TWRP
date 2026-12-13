@@ -1,0 +1,6 @@
+/out/
+/.repo/
+*.img
+*.zip
+/prebuilt/Image.gz
+/prebuilt/dtb/*.dtb
