@@ -52,11 +52,14 @@ jobs:
 
       - name: Install build dependencies
         run: |
+          set -euxo pipefail
           sudo apt-get update
+          # SDL 1.2 development headers are obsolete on the Ubuntu 22.04 runner
+          # and are not needed for a boot-image-only recovery build.
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             bc bison build-essential ccache curl flex g++-multilib gcc-multilib \
             git git-lfs gnupg gperf imagemagick lib32readline-dev lib32z1-dev \
-            libelf-dev liblz4-tool libncurses5-dev libncursesw5-dev libsdl1.2-dev \
+            libelf-dev liblz4-tool libncurses5-dev libncursesw5-dev \
             libssl-dev libxml2 libxml2-utils lzop pngcrush python3 python-is-python3 \
             rsync schedtool squashfs-tools unzip xsltproc zip zlib1g-dev
           sudo apt-get clean
