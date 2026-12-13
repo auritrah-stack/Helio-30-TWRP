@@ -34,11 +34,6 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      - name: Checkout device tree
-        uses: actions/checkout@v4
-        with:
-          path: device-tree
-
       - name: Free hosted-runner disk space
         if: runner.environment == 'github-hosted'
         uses: easimon/maximize-build-space@master
@@ -49,6 +44,11 @@ jobs:
           remove-android: "true"
           remove-haskell: "true"
           remove-codeql: "true"
+
+      - name: Checkout device tree
+        uses: actions/checkout@v4
+        with:
+          path: device-tree
 
       - name: Install build dependencies
         run: |
