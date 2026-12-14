@@ -37,14 +37,14 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      # This must run before checkout: the action may resize/recreate the runner
-      # filesystem. Keep only 2 GiB reserved so the Android source tree can fit.
+      # This must run before checkout: the action creates a separate large build volume.
+      # Reserve 8 GiB on root for apt indexes, package installation and runner tools.
       - name: Free hosted-runner disk space
         if: runner.environment == 'github-hosted'
         uses: easimon/maximize-build-space@v10
         with:
-          root-reserve-mb: 2048
-          swap-size-mb: 4096
+          root-reserve-mb: 8192
+          swap-size-mb: 2048
           remove-dotnet: "true"
           remove-android: "true"
           remove-haskell: "true"
@@ -67,8 +67,11 @@ jobs:
       - name: Install build dependencies
         run: |
           set -euxo pipefail
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+          df -h /
+          available_kb=$(df --output=avail / | tail -1)
+          test "${available_kb}" -ge 5242880
+          sudo apt-get -o Acquire::Languages=none update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Languages=none install -y --no-install-recommends \
             bc bison build-essential ccache cpio curl flex g++-multilib gcc-multilib \
             git git-lfs gnupg gperf imagemagick lib32readline-dev lib32z1-dev \
             libelf-dev liblz4-tool libncurses5-dev libncursesw5-dev \
