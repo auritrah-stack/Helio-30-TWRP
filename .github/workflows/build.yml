@@ -124,7 +124,9 @@ jobs:
         working-directory: ${{ github.workspace }}/twrp
         shell: bash
         run: |
-          set -euxo pipefail
+          # AOSP envsetup.sh references optional variables such as ZSH_VERSION.
+          # Keep -e/-o pipefail, but do not enable nounset (-u) in this shell.
+          set -exo pipefail
           export ALLOW_MISSING_DEPENDENCIES=true
           export LC_ALL=C
           source build/envsetup.sh
