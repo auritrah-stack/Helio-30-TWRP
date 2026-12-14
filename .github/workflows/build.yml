@@ -1,109 +1,72 @@
-name: Build TWRP - Symphony Helio 30
+# Adapted from the public Custom Recovery Builder TWRP workflow:
+# https://github.com/carlodandan/Custom-Recovery-Builder/blob/main/.github/workflows/Recovery-Builder-TWRP.yml
+# Device-specific changes: TWRP 11, Symphony Helio 30, boot-as-recovery, stock asset hashes and boot-image validation.
+name: Build TWRP 11 - Symphony Helio 30
 
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - "README.md"
-      - "prebuilt/README.md"
-      - "prebuilt/SHA256SUMS"
   workflow_dispatch:
     inputs:
-      runner:
-        description: "Choose a hosted runner, or a configured self-hosted Linux x86_64 runner."
+      manifest_branch:
+        description: TWRP minimal-manifest branch
         required: true
         type: choice
-        default: ubuntu-22.04
+        default: twrp-11
         options:
-          - ubuntu-22.04
-          - self-hosted
+          - twrp-11
 
 permissions:
   contents: read
+
+concurrency:
+  group: twrp-helio-30-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   BOOT_PARTITION_SIZE: "33554432"
   KERNEL_SHA256: "d282ee407470ae84a2f4316476ac125d31429df6157ea4366c7af7305c032014"
   DTB_SHA256: "2e86ecc8e017d5e6e2b4a91b3569a5ce4239f2e0b3a1475361dc1571e492358d"
 
-concurrency:
-  group: twrp-helio-30-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   build:
-    name: Build boot-based recovery
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.runner == 'self-hosted' && fromJSON('["self-hosted", "Linux", "X64"]') || 'ubuntu-22.04' }}
+    name: Build boot-based TWRP recovery
+    runs-on: ubuntu-22.04
     timeout-minutes: 360
-
     steps:
-      # This must run before checkout: the action creates a separate large build volume.
-      # Reserve 8 GiB on root for apt indexes, package installation and runner tools.
       - name: Free hosted-runner disk space
-        if: runner.environment == 'github-hosted'
         uses: easimon/maximize-build-space@v10
         with:
           root-reserve-mb: 8192
-          swap-size-mb: 2048
+          swap-size-mb: 12288
           remove-dotnet: "true"
           remove-android: "true"
           remove-haskell: "true"
           remove-codeql: "true"
           remove-docker-images: "true"
 
-      - name: Checkout device tree
+      - name: Check out device tree
         uses: actions/checkout@v4
         with:
           path: device-tree
           fetch-depth: 1
 
-      - name: Show available disk space
-        run: |
-          set -euxo pipefail
-          df -h /
-          df -h "${GITHUB_WORKSPACE}"
-          test -d "${GITHUB_WORKSPACE}/device-tree"
+      - name: Set up Java 11
+        uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: "11"
 
       - name: Install build dependencies
         run: |
           set -euxo pipefail
-          df -h /
-          available_kb=$(df --output=avail / | tail -1)
-          test "${available_kb}" -ge 5242880
           sudo apt-get -o Acquire::Languages=none update
           sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Languages=none install -y --no-install-recommends \
             bc bison build-essential ccache cpio curl flex g++-multilib gcc-multilib \
             git git-lfs gnupg gperf imagemagick lib32readline-dev lib32z1-dev \
-            libelf-dev liblz4-tool libncurses5-dev libncursesw5-dev \
-            libssl-dev libxml2 libxml2-utils lzop pngcrush python3 python-is-python3 \
-            rsync schedtool squashfs-tools unzip xsltproc xz-utils zip zlib1g-dev
+            libelf-dev liblz4-tool libncurses5-dev libncursesw5-dev libssl-dev \
+            libxml2 libxml2-utils lzop pngcrush python3 python-is-python3 rsync \
+            schedtool squashfs-tools unzip xsltproc xz-utils zip zlib1g-dev
           sudo apt-get clean
           sudo rm -rf /var/lib/apt/lists/*
-          df -h /
-
-      - name: Configure git for repo
-        run: |
-          set -euxo pipefail
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          git config --global color.ui false
-
-      - name: Configure Java 11
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "11"
-
-      - name: Reassemble and verify stock kernel / DTB
-        working-directory: ${{ github.workspace }}/device-tree
-        run: |
-          set -euxo pipefail
-          test -d prebuilt/kernel.parts
-          cat prebuilt/kernel.parts/*.part > prebuilt/Image.gz
-          test "$(stat -c %s prebuilt/Image.gz)" -eq 10198647
-          printf '%s  %s\n' "${KERNEL_SHA256}" prebuilt/Image.gz | sha256sum -c -
-          printf '%s  %s\n' "${DTB_SHA256}" prebuilt/dtb/helio30.dtb | sha256sum -c -
-          sha256sum -c prebuilt/SHA256SUMS
           df -h /
 
       - name: Install repo launcher
@@ -114,26 +77,30 @@ jobs:
           chmod a+rx "${HOME}/bin/repo"
           echo "${HOME}/bin" >> "${GITHUB_PATH}"
 
-      - name: Sync TWRP 12.1 source
-        working-directory: ${{ github.workspace }}
+      - name: Initialize TWRP 11 source
         run: |
           set -euxo pipefail
-          mkdir -p twrp
-          cd twrp
-          repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git -b twrp-12.1
+          mkdir -p "${GITHUB_WORKSPACE}/twrp"
+          cd "${GITHUB_WORKSPACE}/twrp"
+          repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git -b "${{ inputs.manifest_branch }}"
+
+      - name: Sync TWRP source
+        working-directory: ${{ github.workspace }}/twrp
+        run: |
+          set -euxo pipefail
           synced=0
           for attempt in 1 2 3; do
-            if repo sync -c --force-sync --no-clone-bundle --no-tags -j2; then
+            if repo sync -c --force-sync --no-clone-bundle --no-tags -j4; then
               synced=1
               break
             fi
-            echo "repo sync failed (attempt ${attempt}), retrying..."
+            echo "repo sync failed (attempt ${attempt}); retrying"
             sleep 20
           done
           test "${synced}" = 1
           df -h .
 
-      - name: Install device tree into source
+      - name: Install Helio 30 device tree
         run: |
           set -euxo pipefail
           mkdir -p "${GITHUB_WORKSPACE}/twrp/device/symphony/helio_30"
@@ -141,7 +108,19 @@ jobs:
             "${GITHUB_WORKSPACE}/device-tree/" \
             "${GITHUB_WORKSPACE}/twrp/device/symphony/helio_30/"
 
-      - name: Build boot.img
+      - name: Reassemble and verify stock kernel and DTB
+        working-directory: ${{ github.workspace }}/twrp/device/symphony/helio_30
+        run: |
+          set -euxo pipefail
+          test -d prebuilt/kernel.parts
+          cat prebuilt/kernel.parts/*.part > prebuilt/Image.gz
+          test "$(stat -c %s prebuilt/Image.gz)" -eq 10198647
+          test -f prebuilt/dtb/helio30.dtb
+          printf '%s  %s\n' "${KERNEL_SHA256}" prebuilt/Image.gz | sha256sum -c -
+          printf '%s  %s\n' "${DTB_SHA256}" prebuilt/dtb/helio30.dtb | sha256sum -c -
+          sha256sum -c prebuilt/SHA256SUMS
+
+      - name: Build TWRP boot image
         working-directory: ${{ github.workspace }}/twrp
         shell: bash
         run: |
@@ -150,72 +129,75 @@ jobs:
           export LC_ALL=C
           source build/envsetup.sh
           lunch twrp_helio_30-eng
-          m bootimage -j2
+          mka bootimage -j4
 
-      - name: Validate recovery boot image
+      - name: Validate boot image against stock header and assets
         working-directory: ${{ github.workspace }}/twrp
+        env:
+          KERNEL_SHA256: ${{ env.KERNEL_SHA256 }}
+          DTB_SHA256: ${{ env.DTB_SHA256 }}
+          BOOT_PARTITION_SIZE: ${{ env.BOOT_PARTITION_SIZE }}
         run: |
           python3 - <<'PY'
-          import hashlib
-          import os
-          import pathlib
-          import struct
-
+          import hashlib, os, pathlib, struct
           image = pathlib.Path("out/target/product/helio_30/boot.img")
-          dtb_src = pathlib.Path("device/symphony/helio_30/prebuilt/dtb/helio30.dtb")
+          tree = pathlib.Path("device/symphony/helio_30")
+          kernel_src = tree / "prebuilt/Image.gz"
+          dtb_src = tree / "prebuilt/dtb/helio30.dtb"
           limit = int(os.environ["BOOT_PARTITION_SIZE"])
-
           def fail(message):
               raise SystemExit("ERROR: " + message)
-
-          if not image.is_file():
-              fail("boot.img was not produced")
+          if not image.is_file(): fail("boot.img was not produced")
           data = image.read_bytes()
-          if data[:8] != b"ANDROID!":
-              fail("output is not an Android boot image")
-          if len(data) < 1660:
-              fail("boot image is too small for a v2 header")
-
-          kernel_size = struct.unpack_from("<I", data, 8)[0]
-          ramdisk_size = struct.unpack_from("<I", data, 16)[0]
-          header_version = struct.unpack_from("<I", data, 40)[0]
-          header_size = struct.unpack_from("<I", data, 1644)[0]
-          dtb_size = struct.unpack_from("<I", data, 1648)[0]
-
-          if header_version != 2:
-              fail("expected boot header v2, got %d" % header_version)
-          if header_size != 1660:
-              fail("unexpected v2 header size %d" % header_size)
-          if not kernel_size or not ramdisk_size:
-              fail("kernel or recovery ramdisk is missing")
-          if dtb_size < dtb_src.stat().st_size:
-              fail("embedded DTB is missing or truncated")
-          if len(data) > limit:
-              fail("boot.img (%d bytes) exceeds boot partition (%d bytes)" % (len(data), limit))
-
-          print("Validated boot image:", len(data), "bytes")
-          print("Header v2; kernel:", kernel_size, "ramdisk:", ramdisk_size, "DTB:", dtb_size)
+          if data[:8] != b"ANDROID!": fail("output is not an Android boot image")
+          if len(data) < 1660: fail("boot image is too small for a v2 header")
+          def u32(off): return struct.unpack_from("<I", data, off)[0]
+          kernel_size, kernel_addr = u32(8), u32(12)
+          ramdisk_size, ramdisk_addr = u32(16), u32(20)
+          second_size, tags_addr = u32(24), u32(32)
+          page_size, header_version = u32(36), u32(40)
+          header_size, dtb_size, dtb_addr = u32(1644), u32(1648), u32(1652)
+          if header_version != 2: fail(f"expected header v2, got {header_version}")
+          if header_size != 1660: fail(f"unexpected header size {header_size}")
+          if page_size != 2048: fail(f"unexpected page size {page_size}")
+          if kernel_addr != 0x40080000: fail(f"wrong kernel address {kernel_addr:#x}")
+          if ramdisk_addr != 0x55000000: fail(f"wrong ramdisk address {ramdisk_addr:#x}")
+          if tags_addr != 0x54000000 or dtb_addr != 0x54000000: fail("wrong tags/DTB address")
+          if not kernel_size or not ramdisk_size: fail("kernel or ramdisk is missing")
+          def pad(n): return (n + page_size - 1) // page_size * page_size
+          kernel_off = page_size
+          ramdisk_off = kernel_off + pad(kernel_size)
+          second_off = ramdisk_off + pad(ramdisk_size)
+          dtb_off = second_off + pad(second_size)
+          kernel = data[kernel_off:kernel_off + kernel_size]
+          dtb = data[dtb_off:dtb_off + dtb_size]
+          expected_kernel = kernel_src.read_bytes()
+          expected_dtb = dtb_src.read_bytes()
+          if kernel != expected_kernel: fail("embedded kernel differs from the verified stock kernel")
+          if dtb != expected_dtb: fail("embedded DTB differs from the verified stock DTB table")
+          if hashlib.sha256(kernel).hexdigest() != os.environ["KERNEL_SHA256"]: fail("embedded kernel SHA-256 mismatch")
+          if hashlib.sha256(dtb).hexdigest() != os.environ["DTB_SHA256"]: fail("embedded DTB SHA-256 mismatch")
+          if len(data) > limit: fail(f"boot.img ({len(data)} bytes) exceeds 32 MiB boot partition")
+          print(f"Validated boot.img: {len(data)} bytes; kernel={kernel_size}; ramdisk={ramdisk_size}; DTB={dtb_size}; header=v2")
           print("SHA256:", hashlib.sha256(data).hexdigest())
           PY
 
-      - name: Upload boot.img
+      - name: Upload boot.img artifact
         uses: actions/upload-artifact@v4
         with:
-          name: twrp-helio-30-boot-${{ github.sha }}
+          name: twrp-11-helio-30-boot-${{ github.sha }}
           path: ${{ github.workspace }}/twrp/out/target/product/helio_30/boot.img
           if-no-files-found: error
           compression-level: 0
-          overwrite: true
 
-      - name: Upload diagnostics on failure
+      - name: Upload build diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: twrp-helio-30-diagnostics-${{ github.sha }}
+          name: twrp-11-helio-30-diagnostics-${{ github.sha }}
           path: |
             ${{ github.workspace }}/twrp/out/error.log
             ${{ github.workspace }}/twrp/out/verbose.log.gz
             ${{ github.workspace }}/twrp/.repo/manifests/default.xml
           if-no-files-found: ignore
           compression-level: 0
-          overwrite: true

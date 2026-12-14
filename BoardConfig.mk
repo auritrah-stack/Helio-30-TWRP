@@ -81,7 +81,7 @@ TARGET_RECOVERY_FSTAB := $(DEVICE_PATH)/recovery/root/system/etc/recovery.fstab
 TARGET_RECOVERY_DEVICE_DIRS += $(DEVICE_PATH)
 TARGET_RECOVERY_INITRC := $(DEVICE_PATH)/recovery/root/init.recovery.mt6771.rc
 
-# Display hardware values verified from the stock DTBO.
+# Display resolution: 1080x2400 (device specification); backlight node verified in stock vendor init/DTBO.
 TW_THEME := portrait_xxhdpi
 TW_BRIGHTNESS_PATH := /sys/class/leds/lcd-backlight/brightness
 
