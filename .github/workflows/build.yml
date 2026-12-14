@@ -23,6 +23,10 @@ permissions:
   contents: read
   actions: write
 
+env:
+  # 32 MiB boot partition. The validation step fails if boot.img is larger.
+  BOOT_PARTITION_SIZE: "33554432"
+
 concurrency:
   group: twrp-helio-30-${{ github.ref }}
   cancel-in-progress: true
@@ -57,13 +61,22 @@ jobs:
           # SDL 1.2 development headers are obsolete on the Ubuntu 22.04 runner
           # and are not needed for a boot-image-only recovery build.
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            bc bison build-essential ccache curl flex g++-multilib gcc-multilib \
+            bc bison build-essential ccache cpio curl flex g++-multilib gcc-multilib \
             git git-lfs gnupg gperf imagemagick lib32readline-dev lib32z1-dev \
             libelf-dev liblz4-tool libncurses5-dev libncursesw5-dev \
             libssl-dev libxml2 libxml2-utils lzop pngcrush python3 python-is-python3 \
-            rsync schedtool squashfs-tools unzip xsltproc zip zlib1g-dev
+            rsync schedtool squashfs-tools unzip xsltproc xz-utils zip zlib1g-dev
           sudo apt-get clean
           df -h /
+
+      - name: Configure git for repo
+        run: |
+          set -euxo pipefail
+          # repo init can prompt for an identity / colour choice, which hangs or
+          # fails on a non-interactive runner.
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          git config --global color.ui false
 
       - name: Configure Java
         uses: actions/setup-java@v4
@@ -74,13 +87,19 @@ jobs:
       - name: Download and verify stock kernel / DTB
         working-directory: ${{ github.workspace }}/device-tree
         run: |
+          set -euxo pipefail
           mkdir -p prebuilt/dtb
-          curl -fL --retry 3 https://backend.composio.dev/api/v3/sl/HS5tUvmvXI -o prebuilt/Image.gz
-          curl -fL --retry 3 https://backend.composio.dev/api/v3/sl/pZhqlo4SHB -o prebuilt/dtb/helio30.dtb
-          sha256sum -c prebuilt/SHA256SUMS
+          # Skip the download if the file is already committed to the repo.
+          [ -s prebuilt/Image.gz ] || curl -fL --retry 3 --retry-delay 5 https://backend.composio.dev/api/v3/sl/HS5tUvmvXI -o prebuilt/Image.gz
+          [ -s prebuilt/dtb/helio30.dtb ] || curl -fL --retry 3 --retry-delay 5 https://backend.composio.dev/api/v3/sl/pZhqlo4SHB -o prebuilt/dtb/helio30.dtb
+          # SHA256SUMS may list paths relative to the repo root or to prebuilt/.
+          if ! sha256sum -c prebuilt/SHA256SUMS; then
+            (cd prebuilt && sha256sum -c SHA256SUMS)
+          fi
 
       - name: Install repo launcher
         run: |
+          set -euxo pipefail
           mkdir -p "${HOME}/bin"
           curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o "${HOME}/bin/repo"
           chmod a+rx "${HOME}/bin/repo"
@@ -89,16 +108,27 @@ jobs:
       - name: Sync TWRP 12.1 source
         working-directory: ${{ github.workspace }}
         run: |
+          set -euxo pipefail
           mkdir -p twrp
           cd twrp
           repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git -b twrp-12.1
-          repo sync -c --force-sync --no-clone-bundle --no-tags -j2
-          df -h /
+          synced=0
+          for attempt in 1 2 3; do
+            if repo sync -c --force-sync --no-clone-bundle --no-tags -j4; then
+              synced=1
+              break
+            fi
+            echo "repo sync failed (attempt ${attempt}), retrying..."
+            sleep 15
+          done
+          [ "${synced}" = 1 ]
+          df -h .
 
       - name: Install device tree into source
         run: |
+          set -euxo pipefail
           mkdir -p "${GITHUB_WORKSPACE}/twrp/device/symphony/helio_30"
-          rsync -a --delete --exclude='.git' \
+          rsync -a --delete --exclude='.git' --exclude='.github' \
             "${GITHUB_WORKSPACE}/device-tree/" \
             "${GITHUB_WORKSPACE}/twrp/device/symphony/helio_30/"
 
@@ -108,40 +138,64 @@ jobs:
         run: |
           set -o pipefail
           export ALLOW_MISSING_DEPENDENCIES=true
+          export LC_ALL=C
           source build/envsetup.sh
           lunch twrp_helio_30-eng
-          mka bootimage -j2
+          # `m` is defined by AOSP's envsetup.sh itself; `mka` is not guaranteed
+          # to exist on the minimal TWRP manifest.
+          m bootimage -j"$(nproc)"
 
       - name: Validate recovery boot image
         working-directory: ${{ github.workspace }}/twrp
         run: |
           python3 - <<'PY'
+          import hashlib
+          import os
           import pathlib
           import struct
 
           image = pathlib.Path("out/target/product/helio_30/boot.img")
+          dtb_src = pathlib.Path("device/symphony/helio_30/prebuilt/dtb/helio30.dtb")
+          limit = int(os.environ["BOOT_PARTITION_SIZE"])
+          HEADER_V2_SIZE = 1660
+
+          def fail(msg):
+              raise SystemExit("ERROR: " + msg)
+
           if not image.is_file():
-              raise SystemExit("ERROR: boot.img was not produced")
+              fail("boot.img was not produced")
 
           data = image.read_bytes()
           if data[:8] != b"ANDROID!":
-              raise SystemExit("ERROR: output is not an Android boot image")
+              fail("output is not an Android boot image")
+          if len(data) < HEADER_V2_SIZE:
+              fail("boot image is too small for a v2 header")
 
+          kernel_size = struct.unpack_from("<I", data, 8)[0]
+          ramdisk_size = struct.unpack_from("<I", data, 16)[0]
           header_version = struct.unpack_from("<I", data, 40)[0]
-          if header_version != 2:
-              raise SystemExit(f"ERROR: expected boot header v2, got {header_version}")
-
-          if len(data) < 1652:
-              raise SystemExit("ERROR: boot image is too small for a v2 header")
-
+          header_size = struct.unpack_from("<I", data, 1644)[0]
           dtb_size = struct.unpack_from("<I", data, 1648)[0]
-          if dtb_size < 112245:
-              raise SystemExit(f"ERROR: embedded DTB is missing/truncated ({dtb_size} bytes)")
 
-          if len(data) > 33554432:
-              raise SystemExit(f"ERROR: boot.img exceeds the 32 MiB boot partition ({len(data)} bytes)")
+          if header_version != 2:
+              fail("expected boot header v2, got %d" % header_version)
+          if header_size != HEADER_V2_SIZE:
+              fail("unexpected v2 header size %d" % header_size)
+          if kernel_size == 0:
+              fail("kernel is missing from the boot image")
+          if ramdisk_size == 0:
+              fail("ramdisk (TWRP) is missing from the boot image")
 
-          print(f"Validated: {image} ({len(data)} bytes), header v{header_version}, DTB {dtb_size} bytes")
+          expected_dtb = dtb_src.stat().st_size
+          if dtb_size < expected_dtb:
+              fail("embedded DTB is missing/truncated (%d bytes, expected at least %d)" % (dtb_size, expected_dtb))
+
+          if len(data) > limit:
+              fail("boot.img (%d bytes) exceeds the %d MiB boot partition" % (len(data), limit // 1048576))
+
+          print("Validated: %s (%d bytes of %d), header v%d, kernel %d, ramdisk %d, DTB %d" % (
+              image, len(data), limit, header_version, kernel_size, ramdisk_size, dtb_size))
+          print("sha256:", hashlib.sha256(data).hexdigest())
           PY
 
       - name: Upload boot.img
@@ -151,3 +205,15 @@ jobs:
           path: ${{ github.workspace }}/twrp/out/target/product/helio_30/boot.img
           if-no-files-found: error
           compression-level: 0
+          overwrite: true
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: twrp-helio-30-build-logs-${{ github.sha }}
+          path: |
+            ${{ github.workspace }}/twrp/out/error.log
+            ${{ github.workspace }}/twrp/out/verbose.log.gz
+          if-no-files-found: ignore
+          overwrite: true
