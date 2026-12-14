@@ -58,10 +58,12 @@ BOARD_DTB_OFFSET := 0x14000000
 BOARD_KERNEL_PAGESIZE := 2048
 BOARD_KERNEL_CMDLINE := bootopt=64S3,32N2,64N2 buildvariant=user
 
-# The stock boot image contains one Android DT-table (d7b7ab1e) with one DTB.
-# Keep the table byte-for-byte; the separate DTBO partition stays stock.
-BOARD_PREBUILT_DTBIMAGE_DIR := $(DEVICE_PATH)/prebuilt/dtb
-BOARD_INCLUDE_DTB_IN_BOOTIMG := true
+# The stock boot header v2 carries an already-built Android DT-table (magic
+# d7b7ab1e), not a directory of raw DTBs. Pass that exact table to mkbootimg.
+# Keep the separate DTBO partition stock on the first recovery test.
+TARGET_PREBUILT_DTB := $(DEVICE_PATH)/prebuilt/dtb/helio30.dtb
+BOARD_MKBOOTIMG_ARGS += --dtb $(TARGET_PREBUILT_DTB)
+BOARD_INCLUDE_DTB_IN_BOOTIMG :=
 
 BOARD_MKBOOTIMG_ARGS += --base $(BOARD_KERNEL_BASE)
 BOARD_MKBOOTIMG_ARGS += --kernel_offset $(BOARD_KERNEL_OFFSET)
