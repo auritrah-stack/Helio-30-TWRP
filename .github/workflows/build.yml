@@ -2,8 +2,7 @@ name: Build TWRP - Symphony Helio 30
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
     paths-ignore:
       - "README.md"
       - "prebuilt/README.md"
@@ -11,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: "Use a self-hosted Linux x86_64 runner if the hosted runner runs out of disk."
+        description: "Choose a hosted runner, or a configured self-hosted Linux x86_64 runner."
         required: true
         type: choice
         default: ubuntu-22.04
@@ -21,11 +20,11 @@ on:
 
 permissions:
   contents: read
-  actions: write
 
 env:
-  # 32 MiB boot partition. The validation step fails if boot.img is larger.
   BOOT_PARTITION_SIZE: "33554432"
+  KERNEL_SHA256: "d282ee407470ae84a2f4316476ac125d31429df6157ea4366c7af7305c032014"
+  DTB_SHA256: "2e86ecc8e017d5e6e2b4a91b3569a5ce4239f2e0b3a1475361dc1571e492358d"
 
 concurrency:
   group: twrp-helio-30-${{ github.ref }}
@@ -38,28 +37,37 @@ jobs:
     timeout-minutes: 360
 
     steps:
+      # This must run before checkout: the action may resize/recreate the runner
+      # filesystem. Keep only 2 GiB reserved so the Android source tree can fit.
       - name: Free hosted-runner disk space
         if: runner.environment == 'github-hosted'
         uses: easimon/maximize-build-space@master
         with:
-          root-reserve-mb: 10240
-          swap-size-mb: 8192
+          root-reserve-mb: 2048
+          swap-size-mb: 4096
           remove-dotnet: "true"
           remove-android: "true"
           remove-haskell: "true"
           remove-codeql: "true"
+          remove-docker-images: "true"
 
       - name: Checkout device tree
         uses: actions/checkout@v4
         with:
           path: device-tree
+          fetch-depth: 1
+
+      - name: Show available disk space
+        run: |
+          set -euxo pipefail
+          df -h /
+          df -h "${GITHUB_WORKSPACE}"
+          test -d "${GITHUB_WORKSPACE}/device-tree"
 
       - name: Install build dependencies
         run: |
           set -euxo pipefail
           sudo apt-get update
-          # SDL 1.2 development headers are obsolete on the Ubuntu 22.04 runner
-          # and are not needed for a boot-image-only recovery build.
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             bc bison build-essential ccache cpio curl flex g++-multilib gcc-multilib \
             git git-lfs gnupg gperf imagemagick lib32readline-dev lib32z1-dev \
@@ -67,35 +75,33 @@ jobs:
             libssl-dev libxml2 libxml2-utils lzop pngcrush python3 python-is-python3 \
             rsync schedtool squashfs-tools unzip xsltproc xz-utils zip zlib1g-dev
           sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
           df -h /
 
       - name: Configure git for repo
         run: |
           set -euxo pipefail
-          # repo init can prompt for an identity / colour choice, which hangs or
-          # fails on a non-interactive runner.
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
           git config --global color.ui false
 
-      - name: Configure Java
+      - name: Configure Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "11"
+          java-version: "17"
 
-      - name: Download and verify stock kernel / DTB
+      - name: Reassemble and verify stock kernel / DTB
         working-directory: ${{ github.workspace }}/device-tree
         run: |
           set -euxo pipefail
-          mkdir -p prebuilt/dtb
-          # Skip the download if the file is already committed to the repo.
-          [ -s prebuilt/Image.gz ] || curl -fL --retry 3 --retry-delay 5 https://backend.composio.dev/api/v3/sl/HS5tUvmvXI -o prebuilt/Image.gz
-          [ -s prebuilt/dtb/helio30.dtb ] || curl -fL --retry 3 --retry-delay 5 https://backend.composio.dev/api/v3/sl/pZhqlo4SHB -o prebuilt/dtb/helio30.dtb
-          # SHA256SUMS may list paths relative to the repo root or to prebuilt/.
-          if ! sha256sum -c prebuilt/SHA256SUMS; then
-            (cd prebuilt && sha256sum -c SHA256SUMS)
-          fi
+          test -d prebuilt/kernel.parts
+          cat prebuilt/kernel.parts/*.part > prebuilt/Image.gz
+          test "$(stat -c %s prebuilt/Image.gz)" -eq 10198647
+          printf '%s  %s\n' "${KERNEL_SHA256}" prebuilt/Image.gz | sha256sum -c -
+          printf '%s  %s\n' "${DTB_SHA256}" prebuilt/dtb/helio30.dtb | sha256sum -c -
+          sha256sum -c prebuilt/SHA256SUMS
+          df -h /
 
       - name: Install repo launcher
         run: |
@@ -114,14 +120,14 @@ jobs:
           repo init --depth=1 -u https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git -b twrp-12.1
           synced=0
           for attempt in 1 2 3; do
-            if repo sync -c --force-sync --no-clone-bundle --no-tags -j4; then
+            if repo sync -c --force-sync --no-clone-bundle --no-tags -j2; then
               synced=1
               break
             fi
             echo "repo sync failed (attempt ${attempt}), retrying..."
-            sleep 15
+            sleep 20
           done
-          [ "${synced}" = 1 ]
+          test "${synced}" = 1
           df -h .
 
       - name: Install device tree into source
@@ -136,14 +142,12 @@ jobs:
         working-directory: ${{ github.workspace }}/twrp
         shell: bash
         run: |
-          set -o pipefail
+          set -euxo pipefail
           export ALLOW_MISSING_DEPENDENCIES=true
           export LC_ALL=C
           source build/envsetup.sh
           lunch twrp_helio_30-eng
-          # `m` is defined by AOSP's envsetup.sh itself; `mka` is not guaranteed
-          # to exist on the minimal TWRP manifest.
-          m bootimage -j"$(nproc)"
+          m bootimage -j2
 
       - name: Validate recovery boot image
         working-directory: ${{ github.workspace }}/twrp
@@ -157,18 +161,16 @@ jobs:
           image = pathlib.Path("out/target/product/helio_30/boot.img")
           dtb_src = pathlib.Path("device/symphony/helio_30/prebuilt/dtb/helio30.dtb")
           limit = int(os.environ["BOOT_PARTITION_SIZE"])
-          HEADER_V2_SIZE = 1660
 
-          def fail(msg):
-              raise SystemExit("ERROR: " + msg)
+          def fail(message):
+              raise SystemExit("ERROR: " + message)
 
           if not image.is_file():
               fail("boot.img was not produced")
-
           data = image.read_bytes()
           if data[:8] != b"ANDROID!":
               fail("output is not an Android boot image")
-          if len(data) < HEADER_V2_SIZE:
+          if len(data) < 1660:
               fail("boot image is too small for a v2 header")
 
           kernel_size = struct.unpack_from("<I", data, 8)[0]
@@ -179,23 +181,18 @@ jobs:
 
           if header_version != 2:
               fail("expected boot header v2, got %d" % header_version)
-          if header_size != HEADER_V2_SIZE:
+          if header_size != 1660:
               fail("unexpected v2 header size %d" % header_size)
-          if kernel_size == 0:
-              fail("kernel is missing from the boot image")
-          if ramdisk_size == 0:
-              fail("ramdisk (TWRP) is missing from the boot image")
-
-          expected_dtb = dtb_src.stat().st_size
-          if dtb_size < expected_dtb:
-              fail("embedded DTB is missing/truncated (%d bytes, expected at least %d)" % (dtb_size, expected_dtb))
-
+          if not kernel_size or not ramdisk_size:
+              fail("kernel or recovery ramdisk is missing")
+          if dtb_size < dtb_src.stat().st_size:
+              fail("embedded DTB is missing or truncated")
           if len(data) > limit:
-              fail("boot.img (%d bytes) exceeds the %d MiB boot partition" % (len(data), limit // 1048576))
+              fail("boot.img (%d bytes) exceeds boot partition (%d bytes)" % (len(data), limit))
 
-          print("Validated: %s (%d bytes of %d), header v%d, kernel %d, ramdisk %d, DTB %d" % (
-              image, len(data), limit, header_version, kernel_size, ramdisk_size, dtb_size))
-          print("sha256:", hashlib.sha256(data).hexdigest())
+          print("Validated boot image:", len(data), "bytes")
+          print("Header v2; kernel:", kernel_size, "ramdisk:", ramdisk_size, "DTB:", dtb_size)
+          print("SHA256:", hashlib.sha256(data).hexdigest())
           PY
 
       - name: Upload boot.img
@@ -207,13 +204,15 @@ jobs:
           compression-level: 0
           overwrite: true
 
-      - name: Upload build logs on failure
+      - name: Upload diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: twrp-helio-30-build-logs-${{ github.sha }}
+          name: twrp-helio-30-diagnostics-${{ github.sha }}
           path: |
             ${{ github.workspace }}/twrp/out/error.log
             ${{ github.workspace }}/twrp/out/verbose.log.gz
+            ${{ github.workspace }}/twrp/.repo/manifests/default.xml
           if-no-files-found: ignore
+          compression-level: 0
           overwrite: true
